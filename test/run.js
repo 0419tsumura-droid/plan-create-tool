@@ -220,10 +220,12 @@ function cellA1(r, c) { return g.colL_(c) + r; }
   g.menuToUnassigned();
   nb = g.readBoard_(sh, st);
   ok('未割当へ', nb.blocks[nb.blocks.length - 1].days[1].indexOf(t1) >= 0 && nb.blocks[3].days[1].indexOf(t1) < 0 && nb.blocks[nb.blocks.length - 1].days[1].length === u0 + 1);
-  // 自動割当で戻る
+  // 自動割当で未割当が減る（どの予定が先に入るかは見本の日付で変わるので、件数で見る）
+  const unBefore = nb.blocks[nb.blocks.length - 1].days.reduce((n, d) => n + d.length, 0);
   g.menuAutoAssign();
   nb = g.readBoard_(sh, st);
-  ok('自動割当で未割当から出る', nb.blocks[nb.blocks.length - 1].days[1].indexOf(t1) < 0);
+  const unAfter = nb.blocks[nb.blocks.length - 1].days.reduce((n, d) => n + d.length, 0);
+  ok('自動割当で未割当が減る', unAfter < unBefore, [unBefore, unAfter]);
   // 休みにする
   const nurse = nb.blocks[0], dd = 2, had = nurse.days[dd].slice();
   sel(sh, [cellA1(nurse.band, 2 + dd)]);
