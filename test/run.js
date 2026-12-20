@@ -290,6 +290,8 @@ function cellA1(r, c) { return g.colL_(c) + r; }
   const v = ss.getSheetByName('個人の予定');
   const f = v.getRange('A3').getFormulas()[0][0];
   ok('個人の予定の式の括弧', balanced(f));
+  ok('個人の予定：右の文から時刻を外す', f.includes('REGEXREPLACE(cc&"","^[\\s　]*\\d{1,2}[:：]\\d{2}[\\s　]*","")'));
+  ok('個人の予定：予定の無い日は見出しだけ', f.includes('IF(vcnt=0,head,'));
   ok('個人の予定に1文字の名前を使わない', !/[(,](c|r|s|k|w|f|n|d),/.test(f), f.match(/[(,](c|r|s|k|w|f|n|d),/));
   const ref = ss.getSheetByName('_参照');
   const fs2 = ref.getRange(2, 1, 1, 27).getFormulas()[0].filter(x => x);

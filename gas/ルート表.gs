@@ -1600,9 +1600,14 @@ function buildView_(ss) {
     'dayf,LAMBDA(dd,LET(cc,' + col(W.D0) + ',sv,' + col(S0) + ',kv,' + col(K0) + ',wv,' + col(W0) + ',' +
     'wtx,IFERROR(INDEX(FILTER(wv,mcol=nkey,tcol="B"),1),""),cnt,SUMPRODUCT((mcol=nkey)*(tcol="V")*(kv<>"")),' +
     'head,{TEXT(start0+dd,"m/d")&"("&MID("日月火水木金土",dd+1,1)&")",IF(wtx="休","休み",wtx&IF(cnt>0,"　"&cnt&"件",""))},' +
-    'items,IFERROR(SORT(FILTER({IF(ISNUMBER(sv),TEXT(sv/1440,"h:mm"),""),cc},mcol=nkey,tcol="V",cc<>""),FILTER(IF(ISNUMBER(sv),sv,9999),mcol=nkey,tcol="V",cc<>""),TRUE),{"",""}),' +
+    // 時刻はセルの文から取る（お休みにした予定も時刻の順に並べるため）
+    'hhv,ARRAYFORMULA(IFERROR(VALUE(REGEXEXTRACT(cc&"","^[\\s　]*(\\d{1,2})[:：]")),"")),' +
+    'mmv,ARRAYFORMULA(IFERROR(REGEXEXTRACT(cc&"","^[\\s　]*\\d{1,2}[:：](\\d{2})"),"")),' +
+    'items,IFERROR(SORT(FILTER({ARRAYFORMULA(IF(hhv="","",hhv&":"&mmv)),ARRAYFORMULA(REGEXREPLACE(cc&"","^[\\s　]*\\d{1,2}[:：]\\d{2}[\\s　]*",""))},mcol=nkey,tcol="V",cc<>""),' +
+    'FILTER(ARRAYFORMULA(IF(hhv="",9999,hhv*60+IFERROR(VALUE(mmv),0))),mcol=nkey,tcol="V",cc<>""),TRUE),{"",""}),' +
     'addr,IFERROR(TEXTJOIN("/",TRUE,ARRAYFORMULA(IFERROR(ENCODEURL(VLOOKUP(SORT(FILTER(REGEXREPLACE(kv,"#同$",""),mcol=nkey,tcol="V",kv<>""),FILTER(sv,mcol=nkey,tcol="V",kv<>""),TRUE),{' + R + '$A$2:$A$800,' + R + '$D$2:$D$800},2,FALSE)),""))),""),' +
-    'IF(addr="",VSTACK(head,items),VSTACK(head,{"",HYPERLINK("https://www.google.com/maps/dir/"&addr,"地図でルートを見る")},items)))),' +
+    'vcnt,SUMPRODUCT((mcol=nkey)*(tcol="V")*(cc<>"")),' +
+    'IF(vcnt=0,head,IF(addr="",VSTACK(head,items),VSTACK(head,{"",HYPERLINK("https://www.google.com/maps/dir/"&addr,"地図でルートを見る")},items))))),' +
     'IFERROR(VSTACK(dayf(0),dayf(1),dayf(2),dayf(3),dayf(4),dayf(5),dayf(6)),""))';
   sh.getRange('A1').setValue('看護師');
   sh.getRange('C1').setValue('週');
