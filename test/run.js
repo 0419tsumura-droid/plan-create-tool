@@ -288,8 +288,34 @@ function cellA1(r, c) { return g.colL_(c) + r; }
 // ---------- 5. 個人の予定と _参照 の式 ----------
 {
   const v = ss.getSheetByName('個人の予定');
-  const f = v.getRange('A3').getFormulas()[0][0];
+  const f = v.getRange('A2').getFormulas()[0][0];
+  ok('個人の予定の式がA2にある', /^=LET\(/.test(f));
   ok('個人の予定の式の括弧', balanced(f));
+  ok('個人の予定：看護師はA1、週はB1を読む', f.includes('REGEXREPLACE($A$1&""') && f.includes('IF($B$1="",') && !f.includes('$D$1'));
+  // スマホ：選ぶところが画面幅（約360px）に収まる
+  ok('個人の予定：A列とB列でスマホの幅に収まる', (v.widths[1] || 100) + (v.widths[2] || 100) <= 360, v.widths);
+  ok('個人の予定：固定は1行', v.frozenRows === 1);
+  const dvA = v.validation['1,1'], dvB = v.validation['1,2'];
+  ok('個人の予定：A1は看護師のプルダウン', dvA && dvA.range && dvA.range.sh.name === 'スタッフ' && dvA.range.c === 2);
+  ok('個人の予定：B1は週のプルダウン', dvB && dvB.range && dvB.range.sh.name === '_参照' && dvB.range.c === 27);
+  ok('個人の予定：古い場所（D1）にプルダウンが残らない', !v.validation['1,4']);
+  ok('個人の予定：見本では看護師と週が選ばれている', v.getRange('A1').getValue() === '佐藤' && /^週 /.test(v.getRange('B1').getValue()), [v.getRange('A1').getValue(), v.getRange('B1').getValue()]);
+  ok('個人の予定：条件付き書式は2行目から', v.cf.length === 2 && v.cf.every(r => r.ranges[0].r === 2 && /\$[AB]2/.test(r.formula)));
+  // 入力規則
+  const rs = ss.getSheetByName('訪問の決まり');
+  const dvName = rs.validation['2,1'], dvIns = rs.validation['2,9'], dvFreq = rs.validation['2,2'];
+  ok('訪問の決まり：利用者名は利用者の表から選べる', dvName && dvName.range.sh.name === '利用者' && dvName.range.c === 1 && dvName.allowInvalid === true);
+  ok('訪問の決まり：保険は選択肢の表から選べる', dvIns && dvIns.range.sh.name === '選択肢' && dvIns.range.c === 3 && dvIns.allowInvalid === true);
+  ok('訪問の決まり：頻度の一覧に毎週・隔週・月1がある', dvFreq && ['毎週', '隔週1/3', '月1'].every(x => dvFreq.list.includes(x)));
+  const lvS = ss.getSheetByName('休み');
+  ok('休み：看護師はスタッフから・休/出は一覧・日付は日付だけ', lvS.validation['2,2'].range.sh.name === 'スタッフ' && lvS.validation['2,3'].list.join() === '休,出' && lvS.validation['2,1'].date === true);
+  // 保護：週の表は警告だけ（自分の打ち込みは止めない）。予定の欄は保護しない
+  const wsh = g.listWeeks_(ss)[0].sh, wb = g.readBoard_(wsh, st);
+  ok('週の表：保護はすべて警告だけ', wsh.prot.length === 3 + wb.blocks.length && wsh.prot.every(p => p.warn === true && p.d === 'ルート表'));
+  const visitCovered = wb.blocks.some(b => b.rows.some(r => wsh.prot.some(p => r >= p.r && r < p.r + p.nr && 2 < p.c + p.nc && p.c <= 8)));
+  ok('週の表：予定の欄（B〜H の予定の行）は保護しない', !visitCovered);
+  const bandCovered = wb.blocks.every(b => wsh.prot.some(p => p.r === b.band && p.c === 2 && p.nc === 7));
+  ok('週の表：段の一番上の行・見出し・名前・理由の列は保護', bandCovered && wsh.prot.some(p => p.r === 1 && p.nr === 2) && wsh.prot.some(p => p.c === 1 && p.nc === 1) && wsh.prot.some(p => p.c === 10));
   ok('個人の予定：右の文から時刻を外す', f.includes('REGEXREPLACE(cc&"","^[\\s　]*\\d{1,2}[:：]\\d{2}[\\s　]*","")'));
   ok('個人の予定：予定の無い日は見出しだけ', f.includes('IF(vcnt=0,head,'));
   ok('個人の予定に1文字の名前を使わない', !/[(,](c|r|s|k|w|f|n|d),/.test(f), f.match(/[(,](c|r|s|k|w|f|n|d),/));

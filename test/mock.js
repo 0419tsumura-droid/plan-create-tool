@@ -133,8 +133,9 @@ class Range {
   setBorder() { return this; }
   merge() { this.sh.merges.push([this.r, this.c, this.nr, this.nc]); return this; }
   breakApart() { this.sh.merges = []; return this; }
-  protect() { const sh = this.sh; const p = { d: '', setDescription(x) { this.d = x; return this; }, getDescription() { return this.d; }, setWarningOnly() { return this; }, remove() { sh.prot = sh.prot.filter(q => q !== p); } }; sh.prot.push(p); return p; }
-  setDataValidation(v) { this.sh.validation[this.r + ',' + this.c] = v; return this; }
+  protect() { const sh = this.sh; const p = { d: '', warn: false, r: this.r, c: this.c, nr: this.nr, nc: this.nc, setDescription(x) { this.d = x; return this; }, getDescription() { return this.d; }, setWarningOnly(x) { this.warn = x; return this; }, remove() { sh.prot = sh.prot.filter(q => q !== p); } }; sh.prot.push(p); return p; }
+  setDataValidation(v) { this.each((r, c) => { this.sh.validation[r + ',' + c] = v; }); return this; }
+  clearDataValidations() { this.each((r, c) => { delete this.sh.validation[r + ',' + c]; }); return this; }
   insertCheckboxes() { this.each((r, c) => { this.sh.cell(r, c, true).v = false; }); return this; }
   getA1Notation() { return `R${this.r}C${this.c}`; }
 }
@@ -181,7 +182,14 @@ function makeEnv() {
       };
       return b;
     },
-    newDataValidation: () => chain,
+    newDataValidation: () => {
+      const r = { kind: 'dv' };
+      const b = {
+        requireValueInRange(rg, show) { r.range = rg; r.show = show; return b; }, requireValueInList(l, show) { r.list = l; r.show = show; return b; },
+        requireDate() { r.date = true; return b; }, setAllowInvalid(x) { r.allowInvalid = x; return b; }, build() { return r; }
+      };
+      return b;
+    },
     ProtectionType: { RANGE: 'RANGE', SHEET: 'SHEET' }, WrapStrategy: { CLIP: 'CLIP', WRAP: 'WRAP', OVERFLOW: 'OVERFLOW' },
     BorderStyle: { SOLID_MEDIUM: 'SOLID_MEDIUM', SOLID: 'SOLID' }
   };

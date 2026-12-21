@@ -1520,12 +1520,26 @@ function setup_(ss) {
   mk(SN.conf, HEADERS.conf, [190, 230], function (sh) {
     sh.getRange(2, 1, CONF_DEFAULT.length, 2).setNumberFormat('@').setValues(CONF_DEFAULT.map(function (r) { return [r[0], String(r[1])]; }));
   });
+  rulesDropdowns_(ss);
   buildRef_(ss);
   buildView_(ss);
   // 最初から入っている空の「シート1」を消す
   ss.getSheets().forEach(function (sh) {
     if (/^(シート|Sheet)\d+$/.test(sh.getName()) && sh.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(sh);
   });
+}
+// 訪問の決まり：利用者名と保険もプルダウンにする（打ち間違いを防ぐ。表に無い値も入れられる）。見出しの名前で列を探す
+function rulesDropdowns_(ss) {
+  const rs = ss.getSheetByName(SN.rules), ps = ss.getSheetByName(SN.pats), cs = ss.getSheetByName(SN.choice);
+  if (!rs || !ps || !cs) return;
+  const colOf = function (sh, name) {
+    const h = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getDisplayValues()[0].map(nt_);
+    return h.indexOf(name) + 1;
+  };
+  const rName = colOf(rs, '利用者名'), rIns = colOf(rs, '保険'), pName = colOf(ps, '利用者名'), cIns = colOf(cs, '保険');
+  const inRange = function (src) { return SpreadsheetApp.newDataValidation().requireValueInRange(src, true).setAllowInvalid(true).build(); };
+  if (rName && pName) rs.getRange(2, rName, 799, 1).setDataValidation(inRange(ps.getRange(2, pName, 799, 1)));
+  if (rIns && cIns) rs.getRange(2, rIns, 799, 1).setDataValidation(inRange(cs.getRange(2, cIns, 59, 1)));
 }
 function validationList_(rg, list) {
   rg.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(true).build());
@@ -1595,7 +1609,7 @@ function buildView_(ss) {
   const rows = 400;
   const col = function (c) { return 'INDIRECT(shn&ADDRESS(' + W.FIRST + ',' + c + '+dd,4)&":"&ADDRESS(' + rows + ',' + c + '+dd,4))'; };
   const R = "'" + SN.ref + "'!";
-  const f = '=LET(wk,IF($D$1="",' + R + '$AA$2,$D$1),shn,"\'"&wk&"\'!",nkey,REGEXREPLACE($B$1&"","[\\s　]",""),' +
+  const f = '=LET(wk,IF($B$1="",' + R + '$AA$2,$B$1),shn,"\'"&wk&"\'!",nkey,REGEXREPLACE($A$1&"","[\\s　]",""),' +
     'start0,INDIRECT(shn&"B1"),mcol,INDIRECT(shn&"M' + W.FIRST + ':M' + rows + '"),tcol,INDIRECT(shn&"L' + W.FIRST + ':L' + rows + '"),' +
     'dayf,LAMBDA(dd,LET(cc,' + col(W.D0) + ',sv,' + col(S0) + ',kv,' + col(K0) + ',wv,' + col(W0) + ',' +
     'wtx,IFERROR(INDEX(FILTER(wv,mcol=nkey,tcol="B"),1),""),cnt,SUMPRODUCT((mcol=nkey)*(tcol="V")*(kv<>"")),' +
@@ -1609,24 +1623,24 @@ function buildView_(ss) {
     'vcnt,SUMPRODUCT((mcol=nkey)*(tcol="V")*(cc<>"")),' +
     'IF(vcnt=0,head,IF(addr="",VSTACK(head,items),VSTACK(head,{"",HYPERLINK("https://www.google.com/maps/dir/"&addr,"地図でルートを見る")},items))))),' +
     'IFERROR(VSTACK(dayf(0),dayf(1),dayf(2),dayf(3),dayf(4),dayf(5),dayf(6)),""))';
-  sh.getRange('A1').setValue('看護師');
-  sh.getRange('C1').setValue('週');
-  sh.getRange('A1:D1').setFontWeight('bold').setBackground(C.head);
+  // スマホの画面幅（約360px）に収める：A1＝看護師、B1＝週（空なら一番新しい週）。どちらもプルダウン
+  sh.getRange('A1:D2').clearDataValidations();
+  sh.getRange('A1:B1').setFontWeight('bold').setFontSize(12).setBackground(C.head).setVerticalAlignment('middle');
   const st = ss.getSheetByName(SN.staff);
-  if (st) sh.getRange('B1').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(st.getRange('B2:B80'), true).build());
+  if (st) sh.getRange('A1').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(st.getRange('B2:B80'), true).build());
   const ref = ss.getSheetByName(SN.ref);
-  if (ref) sh.getRange('D1').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(ref.getRange('AA2:AA101'), true).build());
-  sh.getRange('A3').setFormula(f);
-  sh.setColumnWidth(1, 90);
-  sh.setColumnWidth(2, 260);
-  sh.setColumnWidth(3, 40);
-  sh.setColumnWidth(4, 110);
-  sh.setFrozenRows(2);
-  sh.getRange('A3:B300').setFontSize(11).setVerticalAlignment('middle');
-  const rg = sh.getRange('A3:B300');
+  if (ref) sh.getRange('B1').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(ref.getRange('AA2:AA101'), true).build());
+  sh.getRange('A2').setFormula(f);
+  sh.setColumnWidth(1, 70);
+  sh.setColumnWidth(2, 270);
+  sh.setRowHeight(1, 32);
+  sh.setFrozenRows(1);
+  sh.getRange('A2:B300').setFontSize(11).setVerticalAlignment('middle');
+  sh.getRange('B2:B300').setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);
+  const rg = sh.getRange('A2:B300');
   sh.setConditionalFormatRules([
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=REGEXMATCH($A3&"","^\\d{1,2}/\\d{1,2}\\(")').setBackground(C.head).setBold(true).setRanges([rg]).build(),
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=REGEXMATCH($B3&"","[\\s　]休[\\s　]|[\\s　]休$")').setStrikethrough(true).setFontColor(C.faint).setRanges([rg]).build()
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=REGEXMATCH($A2&"","^\\d{1,2}/\\d{1,2}\\(")').setBackground(C.head).setBold(true).setRanges([rg]).build(),
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=REGEXMATCH($B2&"","[\\s　]休[\\s　]|[\\s　]休$")').setStrikethrough(true).setFontColor(C.faint).setRanges([rg]).build()
   ]);
   sh.setHiddenGridlines(true);
 }
@@ -1684,7 +1698,7 @@ function sample_(ss) {
   const sh = activeWeek_(ss);
   ss.getSheetByName(SN.backup) && ss.getSheetByName(SN.backup).clearContents();
   const v = ss.getSheetByName(SN.view);
-  if (v) { v.getRange('B1').setValue(data.staff[0][1]); v.getRange('D1').setValue(sh.getName()); }
+  if (v) { v.getRange('A1').setValue(data.staff[0][1]); v.getRange('B1').setValue(sh.getName()); }
 }
 
 // ===================== 動作チェック =====================
