@@ -1,0 +1,15 @@
+{
+  "timeZone": "Asia/Tokyo",
+  "runtimeVersion": "V8",
+  "exceptionLogging": "STACKDRIVER",
+  "sheets": {
+    "macros": [
+      { "menuName": "未割当を自動で割り当てる", "functionName": "menuAutoAssign", "defaultShortcut": "Ctrl+Alt+Shift+1" },
+      { "menuName": "選んだ2つを入れ替える", "functionName": "menuSwap", "defaultShortcut": "Ctrl+Alt+Shift+2" },
+      { "menuName": "選んだ予定を未割当へ", "functionName": "menuToUnassigned", "defaultShortcut": "Ctrl+Alt+Shift+3" },
+      { "menuName": "選んだ日を休みにする／戻す", "functionName": "menuToggleOff", "defaultShortcut": "Ctrl+Alt+Shift+4" },
+      { "menuName": "整える（時刻順に並べる）", "functionName": "menuTidy", "defaultShortcut": "Ctrl+Alt+Shift+5" },
+      { "menuName": "元に戻す（直前の操作）", "functionName": "menuUndo", "defaultShortcut": "Ctrl+Alt+Shift+9" }
+    ]
+  }
+}
