@@ -20,6 +20,8 @@ nb('高橋').days[3].push('10:00 介3 山口ハル');          // 休みの日 O
 nb('伊藤').days[6].push('あさ 介2 井上幸子');           // 時刻? Z
 nb('田中').days[4].push('9:00 介3 森正雄 休');          // お休み（取り消し線）
 nb('田中').days[4].push('9:00 同行 森正雄');            // 同行（同じ利用者でも P にしない）
+const addrSh = ss.getSheetByName('利用者');
+for (let r = 2; r <= addrSh.getLastRow(); r++) addrSh.getRange(r, 4).setValue('東京都千代田区丸の内' + (r % 3 + 1) + '丁目'); // 地図のリンクを確かめるため（架空の割り当て）
 g.commit_(ss, board, st, 'テスト', true);
 const out = { sheets: [] };
 for (const sh of ss.sheets) {

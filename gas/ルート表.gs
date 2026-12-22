@@ -1,5 +1,5 @@
 /**
- * 訪問看護ルート表（スプレッドシート版） v2.0.0
+ * 訪問看護ルート表（スプレッドシート版） v2.1.0
  *
  * 入れ方（最初の1回だけ・パソコンで）
  *  1. 新しいスプレッドシートを開き、「拡張機能」→「Apps Script」
@@ -16,7 +16,7 @@
  */
 
 // ===================== 決まった値 =====================
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const MENU = 'ルート表';
 const SN = {
   plan: '月の予定', rules: '訪問の決まり', pats: '利用者', staff: 'スタッフ', leave: '休み', travel: '移動',
@@ -67,6 +67,7 @@ const HEADERS = {
   choice: ['ラベル', '', '保険', '種類', '所要分'],
   conf: ['項目', '値']
 };
+const VIEW_LINKS = 150; // 個人の予定で地図のリンクを置く行の数
 let TZ_ = 'Asia/Tokyo';
 
 // ===================== メニュー =====================
@@ -129,7 +130,7 @@ function menuToggleOff() {
   run_('休みにする／戻す', function (ss, st) {
     const board = readBoard_(activeWeek_(ss), st);
     const r = toggleOff_(ss, st, board, selCells_(ss, board));
-    if (r.moved) commit_(ss, board, st, '休みにする');
+    if (board.leaveOps.length) commit_(ss, board, st, '休みにする／戻す');
     return { log: r.log };
   });
 }
@@ -766,7 +767,7 @@ function context_(ss, st, start) {
 }
 function historyIndex_(st, start, weeks) {
   return weeks.filter(function (w) { return w.start < start; }).slice(0, Math.max(0, st.historyWeeks)).map(function (w) {
-    const b = readBoard_(w.sh, st), idx = {};
+    const b = readBoard_(w.sh, st, true), idx = {};
     b.blocks.forEach(function (bl) {
       if (bl.kind !== 'N') return;
       for (let d = 0; d < 7; d++) bl.days[d].forEach(function (text) {
@@ -969,7 +970,8 @@ function formatWeek_(sh, blocks, lays, END, st) {
 
 // 週の表の数式。END=表の最後の行
 function weekFormulas_(END, st) {
-  const r1 = W.FIRST, rN = END;
+  // 範囲は表の1行下（だれも動かさない空の行）まで取る。端の行の予定を切り取って動かすと、範囲が縮んでしまうため
+  const r1 = W.FIRST, rN = END + 1;
   const L = colL_;
   const R = function (c, a, b) { return L(c) + (a || r1) + ':' + L(c) + (b || rN); };
   const P = function (c) { return R(c, r1 - 1, rN - 1); }; // 1行上へずらした範囲
@@ -1037,13 +1039,14 @@ function weekFormulas_(END, st) {
       ')))';
   };
   // 段の一番上の行：休み・ふだんと違う勤務時間・件数
-  // 件数は段の予定の行を直接数える（計算の列を使うと、計算の列がこのセルも読むので循環参照になる）
+  // 件数は段の予定の行を直接数える（計算の列を使うと、計算の列がこのセルも読むので循環参照になる）。
+  // 範囲は「次の段の行番号」から文字で組み立てる（セルで指すと、予定を切り取って動かしたときに範囲が縮む）
   const band = function (lay, d) {
     const r = lay.band, w = L(hc_(HT.W, d)) + r;
-    const rg = L(W.D0 + d) + lay.first + ':' + L(W.D0 + d) + (lay.first + lay.n - 1);
-    const n = 'SUMPRODUCT(REGEXMATCH(' + rg + '&"","^[^／/]")*NOT(REGEXMATCH(" "&' + rg + '&" ","[\\s　](休|"&' + RF.nvAlt + '&")[\\s　]")))';
+    const rg = 'INDIRECT("R"&(ROW()+1)&"C:R"&(ROW($' + L(W.BLK) + '$' + (lay.first + lay.n) + ')-1)&"C",FALSE)';
+    const n = 'SUMPRODUCT(REGEXMATCH(itemrange&"","^[^／/]")*NOT(REGEXMATCH(" "&itemrange&" ","[\\s　](休|"&' + RF.nvAlt + '&")[\\s　]")))';
     const cnt = 'IF(itemcount>0,itemcount&"件","")';
-    return '=LET(itemcount,' + n + ',IF($' + L(W.NK) + r + '="' + U_KEY + '",' + cnt + ',IF(' + w + '="休","休",IF(' + w + '=' + RF.defHours +
+    return '=LET(itemrange,' + rg + ',itemcount,' + n + ',IF($' + L(W.NK) + r + '="' + U_KEY + '",' + cnt + ',IF(' + w + '="休","休",IF(' + w + '=' + RF.defHours +
       ',' + cnt + ',' + w + '&IF(itemcount>0,"　"&itemcount&"件","")))))';
   };
   const cntVisit = function (d) {
@@ -1068,7 +1071,8 @@ function weekFormulas_(END, st) {
     const f = R(hc_(HT.F, d));
     parts.push('IF(' + f + '="","","' + DAYJ.charAt(d) + ' "&' + reason(f) + '&"　")');
   }
-  const why = '=ARRAYFORMULA(IF(' + TYP + '<>"V","",REGEXREPLACE(' + parts.join('&') + ',"　$","")))';
+  const dayText = [0, 1, 2, 3, 4, 5, 6].map(function (d) { return R(W.D0 + d); }).join('&');
+  const why = '=ARRAYFORMULA(IF(' + TYP + '="",IF(' + dayText + '="","","段の外（整えると入る）"),IF(' + TYP + '<>"V","",REGEXREPLACE(' + parts.join('&') + ',"　$",""))))';
   return { helper: helper, band: band, cntVisit: cntVisit, cntUn: cntUn, dayCount: dayCount, why: why };
 }
 
@@ -1095,6 +1099,7 @@ function weekRules_(sh, END, st) {
     if (opt && opt.strike) b = b.setStrikethrough(true);
     rules.push(b.build());
   };
+  add('=AND($' + L(W.TYP) + r1 + '="",' + c0 + '<>"")', C.yellow, C.yellowText, { bold: true }, sh.getRange(r1, W.D0, END - r1 + 2, 7)); // 挿入した行・表のすぐ下
   add('=AND($' + L(W.TYP) + r1 + '="B",' + c0 + '="休")', C.bandOff, C.sub);
   add('=$' + L(W.TYP) + r1 + '="B"', C.band, C.sub);
   add('=REGEXMATCH(" "&' + c0 + '&" ","[\\s　]休[\\s　]")', C.cancelBg, C.faint, { strike: true });
@@ -1119,60 +1124,112 @@ function weekRules_(sh, END, st) {
 function reEsc_(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 // ===================== 週の表を読む・書く =====================
-function readBoard_(sh, st) {
+// light=読むだけ（前の週を参考にするとき）。書き戻す操作では、段の外に書かれた文字も調べる
+function readBoard_(sh, st, light) {
   const lr = Math.max(sh.getLastRow(), W.FIRST);
   const v = sh.getRange(1, 1, lr, W.NK).getDisplayValues();
   const start = serialOf_(sh.getRange(1, W.D0).getValue());
   if (start == null) throw userError_('週の表の形が読めません（B1 に週の始まりの日付がありません）。');
-  const blocks = [];
-  let cur = null, end = W.FIRST - 1;
+  const F = light ? null : sh.getRange(W.FIRST, 1, lr - W.FIRST + 1, W.WHY).getFormulas();
+  const isF = function (r, c) { return !!F[r - W.FIRST][c - 1]; };
+  const empty7 = function () { return [[], [], [], [], [], [], []]; };
+  let last = 0;
+  for (let r = W.FIRST; r <= lr; r++) if (v[r - 1][W.TYP - 1]) last = r;
+  const blocks = [], strays = [];
+  let cur = null, end = W.FIRST - 1, repair = false, hasU = false;
   for (let r = W.FIRST; r <= lr; r++) {
     const row = v[r - 1], typ = row[W.TYP - 1];
+    const texts = [];
+    for (let d = 0; d < 7; d++) texts.push(String(row[W.D0 - 1 + d]).trim());
+    const some = texts.some(function (t) { return t; });
     if (typ === 'B') {
       const key = row[W.NK - 1];
-      cur = { kind: key === U_KEY ? 'U' : 'N', name: nt_(row[0]) || key, key: key, band: r, rows: [], days: [[], [], [], [], [], [], []] };
+      cur = { kind: key === U_KEY ? 'U' : 'N', name: nt_(row[0]) || key, key: key, band: r, rows: [], days: empty7() };
+      if (cur.kind === 'U') hasU = true;
       blocks.push(cur);
       end = r;
-    } else if (typ === 'V' && cur) {
-      cur.rows.push(r);
-      for (let d = 0; d < 7; d++) { const t = String(row[W.D0 - 1 + d]); if (t.trim()) cur.days[d].push(t); }
-      end = r;
+      // 件数の行の式が消えていたら直す。予定が上書きされていたら、その人のその日の予定として読む
+      if (!light) texts.forEach(function (t, d) {
+        if (isF(r, W.D0 + d)) return;
+        repair = true;
+        if (t && !/^(?:\d{1,2}:\d{2}\S*[\s　]+)?\d+件$/.test(t)) cur.days[d].push(t);
+      });
+    } else if (typ === 'V' || r < last || some) {
+      // 印の無い行：段の途中に挿入した行は、すぐ上の人の予定。表より下に書いた予定は未割当
+      if (typ !== 'V') repair = true;
+      if (r > last && !hasU) { cur = { kind: 'U', name: '未割当', key: U_KEY, band: 0, rows: [], days: empty7() }; blocks.push(cur); hasU = true; }
+      if (!cur) texts.forEach(function (t, d) { if (t) strays.push(colL_(W.D0 + d) + r); });
+      else {
+        cur.rows.push(r);
+        texts.forEach(function (t, d) { if (t) cur.days[d].push(t); });
+        end = r;
+      }
     }
+    if (light) continue;
+    // 書き直すと消える文字（名前の列の途中・すきまの列・理由の列）
+    if (typ !== 'B' && String(row[0]).trim()) strays.push('A' + r);
+    if (String(row[W.SP - 1]).trim()) strays.push(colL_(W.SP) + r);
   }
   if (!blocks.length) throw userError_('週の表の形が読めません。');
-  if (!blocks.some(function (b) { return b.kind === 'U'; })) blocks.push({ kind: 'U', name: '未割当', key: U_KEY, band: 0, rows: [], days: [[], [], [], [], [], [], []] });
-  const board = { sh: sh, name: sh.getName(), start: start, blocks: blocks, end: end, v: v };
-  board.snap = snapOf_(v, end);
+  if (!hasU) blocks.push({ kind: 'U', name: '未割当', key: U_KEY, band: 0, rows: [], days: empty7() });
+  if (!light) {
+    // 理由の列は、1つでも文字を書くと式の全体が #REF! になる
+    const why = function (r) { return String(v[r - 1][W.WHY - 1]).trim(); };
+    const whyF = isF(W.FIRST, W.WHY);
+    if (!whyF) repair = true;
+    const blocked = !whyF || /^#REF/.test(why(W.FIRST));
+    for (let r = blocked ? (whyF ? W.FIRST + 1 : W.FIRST) : last + 2; r <= lr; r++) if (why(r)) strays.push(colL_(W.WHY) + r);
+    if (sh.getLastColumn() > W.NCOL) strays.push(colL_(W.NCOL + 1) + '列より右');
+  }
+  const board = { sh: sh, name: sh.getName(), start: start, blocks: blocks, end: end, v: v, repair: repair, strays: strays };
+  board.snap = snapOf_(v);
   board.orig = JSON.stringify(blocks.map(function (b) { return b.days; }));
   return board;
 }
-function snapOf_(v, end) {
-  const a = [];
-  for (let r = W.FIRST; r <= end && r <= v.length; r++) a.push(v[r - 1].slice(W.D0 - 1, W.D0 + 6).join('\t') + '\t' + v[r - 1][W.TYP - 1]);
-  return a.join('\n');
+function snapOf_(v) {
+  return v.slice(W.FIRST - 1).map(function (r) { return r.slice(W.D0 - 1, W.D0 + 6).join('\t') + '\t' + r[W.TYP - 1]; }).join('\n').replace(/[\t\n]+$/, '');
 }
 function uIdx_(board) { for (let i = 0; i < board.blocks.length; i++) if (board.blocks[i].kind === 'U') return i; return -1; }
 
 // 表へ書き戻す。行の数が変わらなければ予定の欄だけ、変われば表全体を書き直す（force=整える）
 function commit_(ss, board, st, cmd, force) {
-  const origDays = JSON.parse(board.orig);
-  const prev = board.blocks.map(function (b, i) { return { kind: b.kind, name: b.name, key: b.key, days: origDays[i] || [[], [], [], [], [], [], []] }; });
-  board.blocks.forEach(function (b) { arrange_(b, st); });
-  const sameShape = !force && board.blocks.every(function (b) {
+  const orig = JSON.parse(board.orig);
+  const prev = packBlocks_(board.blocks, orig);
+  if (!board.leaveOnly) board.blocks.forEach(function (b) { arrange_(b, st); });
+  const full = needsFull_(board, st, force);
+  if (full) checkStrays_(board);
+  verifyUnchanged_(board);
+  backup_(ss, { v: 3, sheetId: board.sh.getSheetId(), sheet: board.name, start: board.start, cmd: cmd, time: Date.now(),
+    blocks: prev, after: board.leaveOnly ? prev : packBlocks_(board.blocks), leave: board.leaveOps || null });
+  if (board.leaveOps) writeLeave_(ss, planLeave_(ss, board.leaveOps, false));
+  writeBoard_(ss, board, st, full);
+  SpreadsheetApp.flush();
+  ss.getSheetByName(SN.backup).getRange(1, 2).setValue('済'); // 途中で止まったときと見分ける
+}
+function packBlocks_(blocks, days) {
+  return blocks.map(function (b, i) { return { kind: b.kind, name: b.name, key: b.key, days: days ? days[i] : b.days }; });
+}
+function needsFull_(board, st, force) {
+  if (board.leaveOnly) return false;
+  return !!(force || board.repair) || !board.blocks.every(function (b) {
     const most = Math.max.apply(null, b.days.map(function (x) { return x.length; }));
     return b.band && b.rows.length === Math.max(most + st.spare, 1);
   });
-  verifyUnchanged_(board);
-  if (board.leaveBackup) backupWithLeave_(ss, board, cmd, prev, board.leaveBackup); else backup_(ss, board, cmd, prev);
-  if (sameShape) {
-    board.blocks.forEach(function (b) {
-      const g = [];
-      for (let k = 0; k < b.rows.length; k++) { const row = []; for (let d = 0; d < 7; d++) row.push(b.days[d][k] || ''); g.push(row); }
-      if (g.length) board.sh.getRange(b.rows[0], W.D0, g.length, 7).setValues(g);
-    });
-  } else {
-    writeWeek_(board.sh, board.start, mergeStaff_(ss, st, board), st);
-  }
+}
+// 書き直すと消えてしまう文字があれば、何も変えずに場所を知らせる
+function checkStrays_(board) {
+  const x = board.strays;
+  if (!x.length) return;
+  throw userError_('予定の欄の外に文字があります（' + x.slice(0, 5).join('、') + (x.length > 5 ? ' ほか' : '') + '）。\n予定の欄へ移すか、消してから、もう一度押してください。');
+}
+function writeBoard_(ss, board, st, full) {
+  if (board.leaveOnly) return;
+  if (full) { writeWeek_(board.sh, board.start, mergeStaff_(ss, st, board), st); return; }
+  board.blocks.forEach(function (b) {
+    const g = [];
+    for (let k = 0; k < b.rows.length; k++) { const row = []; for (let d = 0; d < 7; d++) row.push(b.days[d][k] || ''); g.push(row); }
+    if (g.length) board.sh.getRange(b.rows[0], W.D0, g.length, 7).setValues(g);
+  });
 }
 // 書き直すとき、スタッフの表の並びに合わせる（いなくなった人も予定が残っていれば段を残す）
 function mergeStaff_(ss, st, board) {
@@ -1197,12 +1254,11 @@ function mergeStaff_(ss, st, board) {
 function verifyUnchanged_(board) {
   const lr = Math.max(board.sh.getLastRow(), W.FIRST);
   const v = board.sh.getRange(1, 1, lr, W.NK).getDisplayValues();
-  if (snapOf_(v, board.end) !== board.snap) throw userError_('処理のあいだに、ほかの人が表を直しました。何も変えていないので、もう一度押してください。');
+  if (snapOf_(v) !== board.snap) throw userError_('処理のあいだに、ほかの人が表を直しました。何も変えていないので、もう一度押してください。');
 }
-function backup_(ss, board, cmd, prev) {
+function backup_(ss, data) {
   let sh = ss.getSheetByName(SN.backup);
   if (!sh) { sh = insertSheetQuiet_(ss, SN.backup, ss.getSheets().length); sh.hideSheet(); }
-  const data = { v: 2, sheetId: board.sh.getSheetId(), sheet: board.name, start: board.start, cmd: cmd, time: Date.now(), blocks: prev };
   const json = JSON.stringify(data), parts = [];
   for (let i = 0; i < json.length; i += 40000) parts.push(['#' + json.slice(i, i + 40000)]);
   sh.clearContents();
@@ -1214,17 +1270,63 @@ function readBackup_(ss) {
   if (!sh || sh.getLastRow() < 1) return null;
   const json = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(function (r) { return String(r[0]).replace(/^#/, ''); }).join('');
   if (!json) return null;
-  try { return JSON.parse(json); } catch (e) { return null; }
+  try {
+    const bk = JSON.parse(json);
+    if (bk.v !== 3) return null;
+    bk.done = sh.getRange(1, 2).getDisplayValue() === '済';
+    return bk;
+  } catch (e) { return null; }
 }
+// 直前の操作で動いた分だけを逆に動かす（操作のあとに手で直した所は、そのまま残す）
 function restore_(ss, st, bk) {
   const sh = ss.getSheets().filter(function (s) { return s.getSheetId() === bk.sheetId; })[0];
   if (!sh) throw userError_('元のシート「' + bk.sheet + '」がありません。');
-  if (bk.leave) restoreLeave_(ss, bk.leave);
-  writeWeek_(sh, bk.start, bk.blocks, st);
+  if (!bk.done) { // 操作が途中で止まっていた：操作の前の表をそのまま書き直す
+    if (bk.leave) writeLeave_(ss, planLeave_(ss, bk.leave, true));
+    writeWeek_(sh, bk.start, bk.blocks, st);
+  } else {
+    const board = readBoard_(sh, st);
+    const lv = bk.leave ? planLeave_(ss, bk.leave, true) : null;
+    const bad = undoMoves_(board, bk, st).concat(lv ? lv.conflicts : []);
+    if (bad.length) throw userError_('「' + bk.cmd + '」のあとに直した所があるため、戻せません（' + bad.slice(0, 3).join('、') + (bad.length > 3 ? ' ほか' : '') + '）。\n何も変えていません。手で直してください。');
+    board.leaveOnly = JSON.stringify(board.blocks.map(function (b) { return b.days; })) === board.orig;
+    if (!board.leaveOnly) board.blocks.forEach(function (b) { arrange_(b, st); });
+    const full = needsFull_(board, st, false);
+    if (full) checkStrays_(board);
+    verifyUnchanged_(board);
+    if (lv) writeLeave_(ss, lv);
+    writeBoard_(ss, board, st, full);
+  }
   ss.getSheetByName(SN.backup).clearContents();
   sh.activate();
   return { log: '「' + bk.cmd + '」の前に戻した' };
 }
+// 操作の前後の差（増えた予定・減った予定）を board に逆向きに当てる。返すのは、増えた予定がもう見つからない所
+function undoMoves_(board, bk, st) {
+  const none = [[], [], [], [], [], [], []], bad = [];
+  const tidy = function (list) { return list.map(function (t) { return tidyText_(t, st); }).filter(function (t) { return t; }); };
+  const minus = function (a, b) { const rest = b.slice(); return a.filter(function (t) { const i = rest.indexOf(t); if (i < 0) return true; rest.splice(i, 1); return false; }); };
+  const find = function (blocks, key) { return blocks.filter(function (b) { return b.key === key; })[0]; };
+  const keys = [];
+  bk.blocks.concat(bk.after).forEach(function (b) { if (keys.indexOf(b.key) < 0) keys.push(b.key); });
+  keys.forEach(function (key) {
+    const p = find(bk.blocks, key), a = find(bk.after, key);
+    for (let d = 0; d < 7; d++) {
+      const before = tidy((p ? p.days : none)[d]), after = tidy((a ? a.days : none)[d]);
+      const came = minus(after, before), left = minus(before, after);
+      if (!came.length && !left.length) continue;
+      let cur = find(board.blocks, key);
+      if (!cur) { cur = { kind: 'N', name: (p || a).name, key: key, band: 0, rows: [], days: [[], [], [], [], [], [], []] }; board.blocks.splice(uIdx_(board), 0, cur); board.repair = true; }
+      came.forEach(function (t) {
+        const i = tidyKeep_(cur.days[d], st).indexOf(t);
+        if (i < 0) bad.push(cur.name + ' ' + DAYJ.charAt(d) + '曜'); else cur.days[d].splice(i, 1);
+      });
+      left.forEach(function (t) { cur.days[d].push(t); });
+    }
+  });
+  return bad.filter(function (x, i) { return bad.indexOf(x) === i; });
+}
+function tidyKeep_(list, st) { return list.map(function (t) { return tidyText_(t, st); }); }
 
 // ===================== 選んだセル =====================
 function selCells_(ss, board) {
@@ -1295,18 +1397,14 @@ function swap_(ss, board) {
 function toUnassigned_(cells, board) {
   const U = board.blocks[uIdx_(board)];
   let n = 0;
-  const done = {};
   cells.forEach(function (c) {
     const b = board.blocks[c.b];
     if (b.kind === 'U') return;
     const list = b.days[c.d];
     const take = c.i < 0 ? list.slice() : [textAt_(board, c)].filter(function (t) { return t; });
     take.forEach(function (t) {
-      const k = c.b + '|' + c.d + '|' + t;
-      if (done[k]) return;
       const i = list.indexOf(t);
       if (i < 0) return;
-      done[k] = 1;
       list.splice(i, 1);
       U.days[c.d].push(t);
       n++;
@@ -1321,13 +1419,13 @@ function toggleOff_(ss, st, board, cells) {
   cells.forEach(function (c) { const b = board.blocks[c.b]; if (b.kind === 'N') pairs[c.b + '|' + c.d] = c; });
   const keys = Object.keys(pairs);
   if (!keys.length) throw userError_('看護師の段の日を選んでください。');
-  const sh = sheet_(ss, SN.leave);
-  const t = table_(sh);
-  const cD = col_(t, '日付'), cN = col_(t, '看護師'), cV = col_(t, '休/出');
-  if (cD < 0 || cN < 0 || cV < 0) throw userError_('「休み」の1行目に「日付」「看護師」「休/出」の列がありません。');
-  const lastBefore = sh.getLastRow();
-  const leaveBefore = lastBefore > 1 ? sh.getRange(2, 1, lastBefore - 1, Math.max(sh.getLastColumn(), 3)).getValues() : [];
-  const toOff = [], adds = [], dels = [], sets = [];
+  const lt = leaveTable_(ss);
+  // before/after：その日の休みの表の状態（null=行が無い）
+  const toOff = [], ops = [];
+  const op = function (serial, b, v) {
+    const lv = lt.map[serial + '|' + b.key];
+    ops.push({ serial: serial, key: b.key, name: b.name, before: lv ? { v: lv.v, cells: lt.cells(lv.row, serial) } : null, after: v == null ? null : { v: v } });
+  };
   keys.forEach(function (k) {
     const c = pairs[k], b = board.blocks[c.b], serial = board.start + c.d;
     const staff = ctx.staff.filter(function (s) { return s.key === b.key; })[0];
@@ -1335,13 +1433,10 @@ function toggleOff_(ss, st, board, cells) {
     const h = hoursOf_(staff, ctx.leave, serial, st);
     const lv = ctx.leave[serial + '|' + b.key];
     if (h.off) {
-      if (lv && lv.v === '休') {
-        const normal = hoursOf_(staff, {}, serial, st);
-        if (normal.off) sets.push({ row: lv.row, v: '出' }); else dels.push(lv.row);
-      } else if (lv) sets.push({ row: lv.row, v: '出' });
-      else adds.push([serial, b.name, '出']);
+      const back = lv && lv.v === '休' && !hoursOf_(staff, {}, serial, st).off;
+      op(serial, b, back ? null : '出');
     } else {
-      if (lv) sets.push({ row: lv.row, v: '休' }); else adds.push([serial, b.name, '休']);
+      op(serial, b, '休');
       toOff.push(c);
     }
   });
@@ -1352,39 +1447,51 @@ function toggleOff_(ss, st, board, cells) {
     list.forEach(function (x) { U.days[c.d].push(x); moved++; });
     board.blocks[c.b].days[c.d] = [];
   });
-  // 休みの表へ書く（控えにも残す）
-  const bkLeave = { lastRow: lastBefore, rows: leaveBefore };
-  sets.forEach(function (x) { sh.getRange(x.row, cV + 1).setValue(x.v); });
-  dels.sort(function (a, b) { return b - a; }).forEach(function (r) { sh.deleteRow(r); });
-  if (adds.length) {
-    const lc = Math.max(sh.getLastColumn(), 3);
-    const rows = adds.map(function (a) { const r = []; for (let i = 0; i < lc; i++) r.push(''); r[cD] = a[0]; r[cN] = a[1]; r[cV] = a[2]; return r; });
-    const at = sh.getLastRow() + 1;
-    sh.getRange(at, cD + 1, rows.length, 1).setNumberFormat('yyyy/m/d(ddd)');
-    sh.getRange(at, 1, rows.length, lc).setValues(rows);
-  }
-  if (!moved) { // 予定が動かないときも、休みの表を戻せるように控えを残す
-    const prev = board.blocks.map(function (b) { return { kind: b.kind, name: b.name, key: b.key, days: b.days }; });
-    backupWithLeave_(ss, board, '休みにする／戻す', prev, bkLeave);
-  } else board.leaveBackup = bkLeave;
+  // 休みの表へは、控えを残してから書く（commit_）
+  board.leaveOps = ops;
+  board.leaveOnly = !moved;
   return { moved: moved, log: '休' + toOff.length + '・戻す' + (keys.length - toOff.length) };
 }
-function backupWithLeave_(ss, board, cmd, prev, leave) {
-  backup_(ss, board, cmd, prev);
-  const bk = readBackup_(ss);
-  bk.leave = leave;
-  const sh = ss.getSheetByName(SN.backup), json = JSON.stringify(bk), parts = [];
-  for (let i = 0; i < json.length; i += 40000) parts.push(['#' + json.slice(i, i + 40000)]);
-  sh.clearContents();
-  if (sh.getMaxRows() < parts.length) sh.insertRowsAfter(sh.getMaxRows(), parts.length - sh.getMaxRows());
-  sh.getRange(1, 1, parts.length, 1).setNumberFormat('@').setValues(parts);
+// ---- 休みの表の書き換え（行の番号ではなく、日付と看護師で探す） ----
+function leaveTable_(ss) {
+  const sh = sheet_(ss, SN.leave), t = table_(sh);
+  const cD = col_(t, '日付'), cN = col_(t, '看護師'), cV = col_(t, '休/出');
+  if (cD < 0 || cN < 0 || cV < 0) throw userError_('「休み」の1行目に「日付」「看護師」「休/出」の列がありません。');
+  const cells = function (row, serial) { // 控えに残せる形（日付は通し番号）
+    return t.rows[row - 2].map(function (x, i) { return i === cD ? serial : isDate_(x) ? t.disp[row - 2][i] : x; });
+  };
+  return { sh: sh, cD: cD, cN: cN, cV: cV, map: readLeave_(ss), cells: cells };
 }
-function restoreLeave_(ss, lv) {
-  const sh = ss.getSheetByName(SN.leave);
-  if (!sh) return;
-  const lr = sh.getLastRow();
-  if (lr > 1) sh.getRange(2, 1, lr - 1, sh.getLastColumn()).clearContent();
-  if (lv.rows.length) sh.getRange(2, 1, lv.rows.length, lv.rows[0].length).setValues(lv.rows);
+// back=元に戻す。conflicts は、操作のあとに別の内容へ変えられていた行
+function planLeave_(ss, ops, back) {
+  const lt = leaveTable_(ss), out = { lt: lt, sets: [], dels: [], adds: [], conflicts: [] };
+  const val = function (x) { return x ? x.v : null; };
+  ops.forEach(function (o) {
+    const want = back ? o.before : o.after, had = back ? o.after : o.before, cur = lt.map[o.serial + '|' + o.key] || null;
+    if (val(cur) === val(want)) return;
+    if (val(cur) !== val(had)) { const a = s2ymd_(o.serial); out.conflicts.push('休みの表 ' + a[1] + '/' + a[2] + ' ' + o.name); return; }
+    if (!want) out.dels.push(cur.row);
+    else if (cur) out.sets.push({ row: cur.row, v: want.v });
+    else out.adds.push({ serial: o.serial, name: o.name, v: want.v, cells: want.cells || null });
+  });
+  return out;
+}
+function writeLeave_(ss, p) {
+  const lt = p.lt, sh = lt.sh;
+  p.sets.forEach(function (x) { sh.getRange(x.row, lt.cV + 1).setValue(x.v); });
+  p.dels.sort(function (a, b) { return b - a; }).forEach(function (r) { sh.deleteRow(r); });
+  if (!p.adds.length) return;
+  const lc = Math.max(sh.getLastColumn(), 3);
+  const rows = p.adds.map(function (a) {
+    const r = [];
+    for (let i = 0; i < lc; i++) r.push(a.cells && a.cells[i] != null ? a.cells[i] : '');
+    r[lt.cD] = a.serial; r[lt.cN] = a.name; r[lt.cV] = a.v;
+    return r;
+  });
+  const at = sh.getLastRow() + 1;
+  if (sh.getMaxRows() < at + rows.length - 1) sh.insertRowsAfter(sh.getMaxRows(), at + rows.length - 1 - sh.getMaxRows());
+  sh.getRange(at, lt.cD + 1, rows.length, 1).setNumberFormat('yyyy/m/d(ddd)');
+  sh.getRange(at, 1, rows.length, lc).setValues(rows);
 }
 
 // 置けない理由（置けるなら ''）。soft=週を作るとき（午前・午後の上限は見ない）
@@ -1613,31 +1720,38 @@ function buildView_(ss) {
     'start0,INDIRECT(shn&"B1"),mcol,INDIRECT(shn&"M' + W.FIRST + ':M' + rows + '"),tcol,INDIRECT(shn&"L' + W.FIRST + ':L' + rows + '"),' +
     'dayf,LAMBDA(dd,LET(cc,' + col(W.D0) + ',sv,' + col(S0) + ',kv,' + col(K0) + ',wv,' + col(W0) + ',' +
     'wtx,IFERROR(INDEX(FILTER(wv,mcol=nkey,tcol="B"),1),""),cnt,SUMPRODUCT((mcol=nkey)*(tcol="V")*(kv<>"")),' +
-    'head,{TEXT(start0+dd,"m/d")&"("&MID("日月火水木金土",dd+1,1)&")",IF(wtx="休","休み",wtx&IF(cnt>0,"　"&cnt&"件",""))},' +
+    'addr,IFERROR(TEXTJOIN("/",TRUE,ARRAYFORMULA(IFERROR(ENCODEURL(VLOOKUP(SORT(FILTER(REGEXREPLACE(kv,"#同$",""),mcol=nkey,tcol="V",kv<>""),FILTER(sv,mcol=nkey,tcol="V",kv<>""),TRUE),{' + R + '$A$2:$A$800,' + R + '$D$2:$D$800},2,FALSE)),""))),""),' +
+    'head,{TEXT(start0+dd,"m/d")&"("&MID("日月火水木金土",dd+1,1)&")",IF(wtx="休","休み",wtx&IF(cnt>0,"　"&cnt&"件","")),IF(addr="","","https://www.google.com/maps/dir/"&addr)},' +
     // 時刻はセルの文から取る（お休みにした予定も時刻の順に並べるため）
     'hhv,ARRAYFORMULA(IFERROR(VALUE(REGEXEXTRACT(cc&"","^[\\s　]*(\\d{1,2})[:：]")),"")),' +
     'mmv,ARRAYFORMULA(IFERROR(REGEXEXTRACT(cc&"","^[\\s　]*\\d{1,2}[:：](\\d{2})"),"")),' +
-    'items,IFERROR(SORT(FILTER({ARRAYFORMULA(IF(hhv="","",hhv&":"&mmv)),ARRAYFORMULA(REGEXREPLACE(cc&"","^[\\s　]*\\d{1,2}[:：]\\d{2}[\\s　]*",""))},mcol=nkey,tcol="V",cc<>""),' +
-    'FILTER(ARRAYFORMULA(IF(hhv="",9999,hhv*60+IFERROR(VALUE(mmv),0))),mcol=nkey,tcol="V",cc<>""),TRUE),{"",""}),' +
-    'addr,IFERROR(TEXTJOIN("/",TRUE,ARRAYFORMULA(IFERROR(ENCODEURL(VLOOKUP(SORT(FILTER(REGEXREPLACE(kv,"#同$",""),mcol=nkey,tcol="V",kv<>""),FILTER(sv,mcol=nkey,tcol="V",kv<>""),TRUE),{' + R + '$A$2:$A$800,' + R + '$D$2:$D$800},2,FALSE)),""))),""),' +
+    'items,IFERROR(SORT(FILTER({ARRAYFORMULA(IF(hhv="","",hhv&":"&mmv)),ARRAYFORMULA(REGEXREPLACE(cc&"","^[\\s　]*\\d{1,2}[:：]\\d{2}[\\s　]*","")),ARRAYFORMULA(IF(cc="","",""))},mcol=nkey,tcol="V",cc<>""),' +
+    'FILTER(ARRAYFORMULA(IF(hhv="",9999,hhv*60+IFERROR(VALUE(mmv),0))),mcol=nkey,tcol="V",cc<>""),TRUE),{"","",""}),' +
     'vcnt,SUMPRODUCT((mcol=nkey)*(tcol="V")*(cc<>"")),' +
-    'IF(vcnt=0,head,IF(addr="",VSTACK(head,items),VSTACK(head,{"",HYPERLINK("https://www.google.com/maps/dir/"&addr,"地図でルートを見る")},items))))),' +
+    'IF(vcnt=0,head,VSTACK(head,items)))),' +
     'IFERROR(VSTACK(dayf(0),dayf(1),dayf(2),dayf(3),dayf(4),dayf(5),dayf(6)),""))';
-  // スマホの画面幅（約360px）に収める：A1＝看護師、B1＝週（空なら一番新しい週）。どちらもプルダウン
+  // スマホの画面幅（約360px）に収める：A1＝看護師、B1＝週（空なら一番新しい週）。どちらもプルダウン。
+  // 計算は隠した列（D〜F）に出し、A・B はそれを写す。地図のリンクは配列の中だと押せなくなるので、C列に1セルずつ置く
   sh.getRange('A1:D2').clearDataValidations();
-  sh.getRange('A1:B1').setFontWeight('bold').setFontSize(12).setBackground(C.head).setVerticalAlignment('middle');
+  sh.getRange('A1:C1').setFontWeight('bold').setFontSize(12).setBackground(C.head).setVerticalAlignment('middle');
   const st = ss.getSheetByName(SN.staff);
   if (st) sh.getRange('A1').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(st.getRange('B2:B80'), true).build());
   const ref = ss.getSheetByName(SN.ref);
   if (ref) sh.getRange('B1').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInRange(ref.getRange('AA2:AA101'), true).build());
-  sh.getRange('A2').setFormula(f);
+  sh.getRange('D2').setFormula(f);
+  sh.getRange('A2').setFormula('=ARRAYFORMULA(D2:E300)');
+  const links = [];
+  for (let r = 2; r <= VIEW_LINKS + 1; r++) links.push(['=IF(F' + r + '="","",HYPERLINK(F' + r + ',"地図"))']);
+  sh.getRange(2, 3, links.length, 1).setFormulas(links);
   sh.setColumnWidth(1, 70);
-  sh.setColumnWidth(2, 270);
+  sh.setColumnWidth(2, 245);
+  sh.setColumnWidth(3, 45);
+  sh.hideColumns(4, 3);
   sh.setRowHeight(1, 32);
   sh.setFrozenRows(1);
-  sh.getRange('A2:B300').setFontSize(11).setVerticalAlignment('middle');
+  sh.getRange('A2:C300').setFontSize(11).setVerticalAlignment('middle');
   sh.getRange('B2:B300').setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);
-  const rg = sh.getRange('A2:B300');
+  const rg = sh.getRange('A2:C300');
   sh.setConditionalFormatRules([
     SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=REGEXMATCH($A2&"","^\\d{1,2}/\\d{1,2}\\(")').setBackground(C.head).setBold(true).setRanges([rg]).build(),
     SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=REGEXMATCH($B2&"","[\\s　]休[\\s　]|[\\s　]休$")').setStrikethrough(true).setFontColor(C.faint).setRanges([rg]).build()

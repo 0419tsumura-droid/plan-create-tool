@@ -119,7 +119,7 @@ ok('自動割当でほとんど割り当てられる', nUn < total * 0.2, { nUn,
   ok('件数の行は式', head[1].every(x => /^=IF\(/.test(x) && balanced(x)));
   const bandRow = board.blocks[0].band;
   const bf = sh.getRange(bandRow, 2, 1, 7).getFormulas()[0];
-  ok('段の一番上の行は式', bf.every(x => /^=LET\(itemcount,/.test(x) && balanced(x)), bf[0]);
+  ok('段の一番上の行は式', bf.every(x => /^=LET\(itemrange,INDIRECT\(/.test(x) && balanced(x)), bf[0]);
   // 循環参照の防止：日の列にある式（段の一番上の行）は、日の列を読む計算の列（S/E/K/A/F）を使わない
   const helperLetters = [];
   for (const t of [g.HT.S, g.HT.E, g.HT.K, g.HT.A, g.HT.F]) for (let d = 0; d < 7; d++) helperLetters.push(g.colL_(g.hc_(t, d)));
@@ -288,12 +288,15 @@ function cellA1(r, c) { return g.colL_(c) + r; }
 // ---------- 5. 個人の予定と _参照 の式 ----------
 {
   const v = ss.getSheetByName('個人の予定');
-  const f = v.getRange('A2').getFormulas()[0][0];
-  ok('個人の予定の式がA2にある', /^=LET\(/.test(f));
+  const f = v.getRange('D2').getFormulas()[0][0];
+  ok('個人の予定の式は隠した列（D2）、A2 はそれを写す', /^=LET\(/.test(f) && v.getRange('A2').getFormulas()[0][0] === '=ARRAYFORMULA(D2:E300)' && v.hiddenCols.join() === '4,3');
+  const lk = v.getRange(2, 3, 150, 1).getFormulas().map(r => r[0]);
+  ok('個人の予定：地図のリンクはC列に1セルずつ', lk.every((x, i) => x === `=IF(F${i + 2}="","",HYPERLINK(F${i + 2},"地図"))`), lk[0]);
+  ok('個人の予定：配列の式の中に HYPERLINK を入れない', !f.includes('HYPERLINK'));
   ok('個人の予定の式の括弧', balanced(f));
   ok('個人の予定：看護師はA1、週はB1を読む', f.includes('REGEXREPLACE($A$1&""') && f.includes('IF($B$1="",') && !f.includes('$D$1'));
   // スマホ：選ぶところが画面幅（約360px）に収まる
-  ok('個人の予定：A列とB列でスマホの幅に収まる', (v.widths[1] || 100) + (v.widths[2] || 100) <= 360, v.widths);
+  ok('個人の予定：見える3列でスマホの幅に収まる', (v.widths[1] || 100) + (v.widths[2] || 100) + (v.widths[3] || 100) <= 360, v.widths);
   ok('個人の予定：固定は1行', v.frozenRows === 1);
   const dvA = v.validation['1,1'], dvB = v.validation['1,2'];
   ok('個人の予定：A1は看護師のプルダウン', dvA && dvA.range && dvA.range.sh.name === 'スタッフ' && dvA.range.c === 2);
@@ -338,6 +341,125 @@ function cellA1(r, c) { return g.colL_(c) + r; }
 {
   const res = g.selfCheck_(ss);
   ok('動作チェックに NG が無い（模擬では式の結果は空）', res.filter(x => /^NG/.test(x)).length === 0, res.filter(x => /^NG/.test(x)));
+}
+
+// ---------- 7. 予定が消えない・増えない（v2.1.0） ----------
+function fresh() {
+  const E = load(), g = E.g;
+  g.setup_(E.ss); g.sample_(E.ss);
+  const sh = g.listWeeks_(E.ss)[0].sh, st = g.settings_(E.ss);
+  sh.activate();
+  const rd = () => g.readBoard_(sh, st);
+  return { E, g, sh, st, rd, un: () => { const b = rd().blocks; return b[b.length - 1]; }, al: E.ui.alerts, dump: () => JSON.stringify(rd().blocks.map(b => [b.key, b.days])) };
+}
+{ // 行を挿入
+  const x = fresh(), b = x.rd().blocks[0], n = allItems(x.rd());
+  x.sh.insertRowsAfter(b.rows[0], 1);
+  x.sh.getRange(b.rows[0] + 1, 3).setValue('11:10 介3 架空挿入');
+  ok('挿入した行の予定：すぐ上の人の予定として読む', x.rd().blocks[0].days[1].includes('11:10 介3 架空挿入'));
+  x.g.menuTidy();
+  ok('挿入した行の予定：整えても残る', x.rd().blocks[0].days[1].includes('11:10 介3 架空挿入') && allItems(x.rd()) === n + 1 && !x.al.length, x.al);
+  const r = x.rd(); ok('挿入した行：整えると印がそろう', !r.repair && !r.strays.length);
+}
+{ // 行を挿入して、整える以外の操作（行の数が変わらない操作でも書き直す）
+  const x = fresh(), b = x.rd().blocks[0];
+  x.sh.insertRowsAfter(b.rows[0], 1);
+  x.sh.getRange(b.rows[0] + 1, 3).setValue('11:10 介3 架空挿入');
+  x.E.ss.select(x.sh, ['C' + (b.rows[0] + 1)]);
+  x.g.menuToUnassigned();
+  ok('挿入した行の予定を選んで未割当へ', x.un().days[1].includes('11:10 介3 架空挿入') && !x.rd().repair, x.al);
+}
+{ // 表の下・件数の行
+  const x = fresh(), n = allItems(x.rd()), b = x.rd();
+  x.sh.getRange(b.end + 2, 3).setValue('11:10 介3 架空表下');
+  x.sh.getRange(b.blocks[1].band, 3).setValue('11:20 介3 架空件数行');
+  x.sh.getRange(b.blocks[2].band, 3).setValue('9:00-16:00　2件');
+  x.g.menuTidy();
+  ok('表の下の予定：未割当に入る', x.un().days[1].includes('11:10 介3 架空表下'));
+  ok('件数の行に上書きした予定：その人の予定になる', x.rd().blocks[1].days[1].includes('11:20 介3 架空件数行'));
+  ok('件数の行の式が戻る・件数の文字は予定にしない', allItems(x.rd()) === n + 2 && x.rd().blocks.every(q => x.sh.getRange(q.band, 2, 1, 7).getFormulas()[0].every(f => f)));
+}
+{ // 置き場所が決められない文字
+  for (const [name, at] of [['すきまの列', r => [r.blocks[0].rows[0], 9]], ['表の下の名前の列', r => [r.end + 3, 1]], ['表の下の理由の列', r => [r.end + 5, 10]]]) {
+    const x = fresh(), p = at(x.rd());
+    x.sh.getRange(p[0], p[1]).setValue('大事なメモ');
+    const before = x.dump();
+    x.g.menuTidy();
+    ok('予定の欄の外の文字（' + name + '）：消さずに場所を知らせる', x.al.length === 1 && x.al[0].includes(x.g.colL_(p[1]) + p[0]) && x.sh.getRange(p[0], p[1]).getValue() === '大事なメモ' && x.dump() === before, x.al);
+  }
+}
+{ // 元に戻す：あとから手で足した予定は残る
+  const x = fresh(), b = x.rd().blocks, t = b[0].days[1][0];
+  x.E.ss.select(x.sh, ['C' + b[0].rows[0]]);
+  x.g.menuToUnassigned();
+  const c = x.rd().blocks;
+  x.sh.getRange(c[0].rows[c[0].rows.length - 1], 3).setValue('17:10 介3 架空手直し');
+  x.sh.getRange(c[1].rows[c[1].rows.length - 1], 4).setValue('17:20 介3 架空別の日');
+  x.g.menuUndo();
+  const a = x.rd().blocks;
+  ok('元に戻す：操作の分は戻る', a[0].days[1].includes(t) && !x.un().days[1].includes(t) && !x.al.length, x.al);
+  ok('元に戻す：あとから足した予定は残る', a[0].days[1].includes('17:10 介3 架空手直し') && a[1].days[2].includes('17:20 介3 架空別の日'));
+}
+{ // 元に戻す：動かした予定そのものを直していたら、何も変えずに知らせる
+  const x = fresh(), b = x.rd().blocks;
+  x.E.ss.select(x.sh, ['C' + b[0].rows[0]]);
+  const t = b[0].days[1][0];
+  x.g.menuToUnassigned();
+  const u = x.un(), at = u.days[1].indexOf(t);
+  x.sh.getRange(u.rows[at], 3).setValue('8:00 介3 架空変更');
+  const before = x.dump();
+  x.g.menuUndo();
+  ok('元に戻す：動かした予定を直していたら、変えずに知らせる', x.al.length === 1 && /未割当 月曜/.test(x.al[0]) && x.dump() === before, x.al);
+}
+{ // 休みを戻す：ほかの休みと日付がそのまま
+  const x = fresh(), lv = x.E.ss.getSheetByName('休み'), b = x.rd().blocks[0];
+  const dt = new Date(Date.UTC(2026, 11, 24, 15));
+  lv.getRange(lv.getLastRow() + 1, 1, 1, 4).setValues([[dt, '鈴木', '休', '私用']]);
+  x.E.ss.select(x.sh, ['C' + b.band]);
+  x.g.menuToggleOff();
+  lv.getRange(lv.getLastRow() + 1, 1, 1, 4).setValues([[dt, '渡辺', '休', 'あとから']]);
+  x.g.menuUndo();
+  const v = lv.getRange(2, 1, lv.getLastRow() - 1, 4).getValues();
+  ok('休みを戻す：前からの休みの日付がこわれない', v.some(r => r[1] === '鈴木' && r[0] === dt && r[3] === '私用'), v);
+  ok('休みを戻す：あとから足した休みが残る', v.some(r => r[1] === '渡辺' && r[0] === dt));
+  ok('休みを戻す：その操作の休みだけ消え、予定も戻る', !v.some(r => r[1] === b.name) && JSON.stringify(x.rd().blocks[0].days[1]) === JSON.stringify(b.days[1]) && !x.al.length, x.al);
+}
+{ // 休みの行を消した操作を戻すと、メモごと戻る
+  const x = fresh(), lv = x.E.ss.getSheetByName('休み'), b = x.rd().blocks.find(q => q.name === '高橋');
+  const old = lv.getRange(2, 1, lv.getLastRow() - 1, 4).getValues().find(r => r[1] === '高橋');
+  lv.getRange(2 + lv.getRange(2, 1, lv.getLastRow() - 1, 4).getValues().findIndex(r => r[1] === '高橋'), 4).setValue('通院');
+  x.E.ss.select(x.sh, ['E' + b.band]);
+  x.g.menuToggleOff();
+  const mid = lv.getRange(2, 1, Math.max(1, lv.getLastRow() - 1), 4).getValues().some(r => r[1] === '高橋');
+  x.g.menuUndo();
+  const now = lv.getRange(2, 1, lv.getLastRow() - 1, 4).getValues().find(r => r[1] === '高橋');
+  ok('休みを取り消した操作を戻すと、メモごと戻る', !mid && now && now[0] === old[0] && now[2] === '休' && now[3] === '通院', [mid, now, x.al]);
+}
+{ // 途中で止まった操作は、操作の前の表に戻る
+  const x = fresh(), b = x.rd().blocks, before = x.dump();
+  x.E.ss.select(x.sh, ['C' + b[0].rows[0]]);
+  x.g.menuToUnassigned();
+  x.E.ss.getSheetByName('_控え').getRange(1, 2).setValue('');
+  x.sh.clear();
+  x.g.menuUndo();
+  ok('途中で止まった操作：元に戻すで操作の前の表になる', x.dump() === before, x.al);
+}
+{ // 同じ文の予定・前後の空白
+  const x = fresh(), b = x.rd().blocks;
+  x.sh.getRange(b[0].rows[0], 3, 2, 1).setValues([['9:00 介3 架空同じ'], ['9:00 介3 架空同じ']]);
+  x.E.ss.select(x.sh, ['C' + b[0].rows[0] + ':C' + b[0].rows[1]]);
+  x.g.menuToUnassigned();
+  ok('同じ文の予定2件：2件とも未割当へ', x.un().days[1].filter(t => t === '9:00 介3 架空同じ').length === 2 && !x.rd().blocks[0].days[1].includes('9:00 介3 架空同じ'));
+  const c = x.rd().blocks, n = allItems(x.rd());
+  x.sh.getRange(c[1].rows[0], 3).setValue(' ' + c[1].days[1][0] + '　');
+  x.E.ss.select(x.sh, ['C' + c[1].rows[0], 'C' + c[2].rows[0]]);
+  x.g.menuSwap();
+  ok('前後に空白のある予定を入れ替えても増えない', allItems(x.rd()) === n, [n, allItems(x.rd())]);
+}
+{ // 式の範囲：端の予定を動かしても縮まない形
+  const x = fresh(), r = x.rd(), END = r.end, F = x.sh.getRange(x.g.W.FIRST, x.g.W.H0, 1, 42).getFormulas()[0];
+  ok('計算の列の範囲は、表の1行下まで', F.every(f => new RegExp('[A-Z]3:\\$?[A-Z]+' + (END + 1) + '\\b').test(f)) && !F.some(f => new RegExp('[A-Z]3:\\$?[A-Z]+' + END + '\\b').test(f)));
+  ok('件数の式は予定のセルを直接指さない', r.blocks.every(b => x.sh.getRange(b.band, 2, 1, 7).getFormulas()[0].every(f => !/[B-H]\d+:[B-H]\d+/.test(f) && f.includes('$K$' + (b.rows[b.rows.length - 1] + 1)))));
 }
 
 console.log(`\n${pass} OK / ${fail} NG`);
